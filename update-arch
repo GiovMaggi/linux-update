@@ -10,7 +10,7 @@ usage() {
     echo "            otherwise every Flatpak app whose name or ID contains <app>"
     echo ""
     echo "What to do when done (default: ask):"
-    echo "  -r  reboot"
+    echo "  -r  reboot only if needed"
     echo "  -p  power off"
     echo "  -n  do nothing"
 }
@@ -39,6 +39,9 @@ done
 
 # Steps that fail are collected here and reported at the end
 FAILED=()
+system_update_ok=false
+running_kernel_package=""
+kernel_before=""
 
 # Package manager: yay if installed, otherwise paru, otherwise plain pacman
 if command -v yay >/dev/null; then
@@ -49,12 +52,36 @@ else
     PM=(sudo pacman)
 fi
 
+update_system() {
+    local failure=$1 running_release
+    shift
+
+    if [ "$choice" = r ] && running_release=$(uname -r) &&
+        running_kernel_package=$(pacman -Qqo -- "/usr/lib/modules/$running_release/vmlinuz" 2>/dev/null); then
+        kernel_before=$(pacman -Q -- "$running_kernel_package" 2>/dev/null)
+    fi
+
+    if "${PM[@]}" "$@"; then
+        system_update_ok=true
+    else
+        FAILED+=("$failure")
+    fi
+}
+
+# Check the package that supplied the running kernel, including AUR kernels.
+reboot_needed() {
+    local kernel_after
+    [ -n "$kernel_before" ] &&
+        kernel_after=$(pacman -Q -- "$running_kernel_package" 2>/dev/null) &&
+        [ "$kernel_after" != "$kernel_before" ]
+}
+
 # Update official packages (and AUR, with yay or paru)
 # --noconfirm: answer every prompt with its default
 # --ask 20:    flip the two defaults that would cancel the update
 #              (4 = remove conflicting packages, 16 = skip packages with broken dependencies)
 update_main() {
-    "${PM[@]}" -Syu --noconfirm --ask 20 || FAILED+=("system packages (${PM[-1]} -Syu)")
+    update_system "system packages (${PM[-1]} -Syu)" -Syu --noconfirm --ask 20
 }
 
 # Is $1 installed as a system package (official repos or AUR)?
@@ -65,7 +92,7 @@ is_installed() {
 # Update only the package $1
 # --needed: if it's already up to date, leave it alone
 update_package() {
-    "${PM[@]}" -Sy --needed --noconfirm --ask 20 "$1" || FAILED+=("$1 (${PM[-1]} -S $1)")
+    update_system "$1 (${PM[-1]} -S $1)" -Sy --needed --noconfirm --ask 20 "$1"
 }
 
 # Update every Flatpak app
@@ -134,6 +161,18 @@ else
 fi
 echo "=========================================="
 echo ""
+
+if [ "$choice" = r ]; then
+    if [ "$system_update_ok" = false ]; then
+        echo "Skipping automatic reboot because no system update completed."
+    elif reboot_needed; then
+        echo "The running kernel's package was updated. Rebooting system..."
+        systemctl reboot
+    else
+        echo "No reboot needed."
+    fi
+    exit
+fi
 
 # Prompt for post-update action, unless a flag already chose it
 if [ -z "$choice" ]; then

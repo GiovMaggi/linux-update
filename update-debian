@@ -10,7 +10,7 @@ usage() {
     echo "            otherwise every Flatpak app whose name or ID contains <app>"
     echo ""
     echo "What to do when done (default: ask):"
-    echo "  -r  reboot"
+    echo "  -r  reboot only if needed"
     echo "  -p  power off"
     echo "  -n  do nothing"
 }
@@ -39,6 +39,9 @@ done
 
 # Steps that fail are collected here and reported at the end
 FAILED=()
+system_update_ok=false
+running_release=""
+kernels_before=""
 
 # apt options:
 # -y:                    answer yes to every prompt
@@ -47,11 +50,58 @@ FAILED=()
 # (DEBIAN_FRONTEND=noninteractive below: never open interactive package setup dialogs)
 APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
+# Include the running kernel and Debian's default kernel symlinks for hosts
+# without a reboot marker or needrestart.
+kernel_images() {
+    local image
+    for image in "/boot/vmlinuz-$running_release" "/boot/vmlinux-$running_release" \
+                 /vmlinuz /boot/vmlinuz /vmlinux /boot/vmlinux; do
+        if [ -f "$image" ]; then
+            stat -Lc '%d:%i:%y:%z' -- "$image"
+        fi
+    done
+}
+
+update_system() {
+    local failure=$1
+    shift
+
+    sudo apt update || FAILED+=("package lists (apt update)")
+    if [ "$choice" = r ] && running_release=$(uname -r); then
+        kernels_before=$(kernel_images)
+    fi
+    if sudo DEBIAN_FRONTEND=noninteractive apt "$@"; then
+        system_update_ok=true
+    else
+        FAILED+=("$failure")
+    fi
+}
+
+reboot_needed() {
+    local report image
+
+    if [ -f /run/reboot-required ]; then
+        return 0
+    fi
+    if command -v needrestart >/dev/null &&
+        report=$(sudo needrestart -b -k -w) &&
+        grep -Exq 'NEEDRESTART-KSTA: [23]|NEEDRESTART-UCSTA: 2' <<< "$report"; then
+        return 0
+    fi
+
+    if [ -n "$running_release" ]; then
+        while IFS= read -r image; do
+            if ! grep -Fxq -- "$image" <<< "$kernels_before"; then
+                return 0
+            fi
+        done < <(kernel_images)
+    fi
+    return 1
+}
+
 # Refresh the package lists, then upgrade system packages via apt
 update_main() {
-    sudo apt update || FAILED+=("package lists (apt update)")
-    sudo DEBIAN_FRONTEND=noninteractive apt upgrade "${APT_OPTS[@]}" \
-        || FAILED+=("system packages (apt upgrade)")
+    update_system "system packages (apt upgrade)" upgrade "${APT_OPTS[@]}"
 }
 
 # Is $1 installed as a system package?
@@ -61,9 +111,7 @@ is_installed() {
 
 # Refresh the package lists, then update only the package $1
 update_package() {
-    sudo apt update || FAILED+=("package lists (apt update)")
-    sudo DEBIAN_FRONTEND=noninteractive apt install --only-upgrade "${APT_OPTS[@]}" "$1" \
-        || FAILED+=("$1 (apt install --only-upgrade $1)")
+    update_system "$1 (apt install --only-upgrade $1)" install --only-upgrade "${APT_OPTS[@]}" "$1"
 }
 
 # Update every Flatpak app
@@ -132,6 +180,18 @@ else
 fi
 echo "=========================================="
 echo ""
+
+if [ "$choice" = r ]; then
+    if [ "$system_update_ok" = false ]; then
+        echo "Skipping automatic reboot because no system update completed."
+    elif reboot_needed; then
+        echo "A system update requires a reboot. Rebooting system..."
+        systemctl reboot
+    else
+        echo "No reboot needed."
+    fi
+    exit
+fi
 
 # Prompt for post-update action, unless a flag already chose it
 if [ -z "$choice" ]; then

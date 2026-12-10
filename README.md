@@ -52,7 +52,7 @@ update [main | flatpak | <app>] [-r | -p | -n]
 | `update main` | update system packages only |
 | `update flatpak` | update every Flatpak app only |
 | `update <app>` | update just that app (e.g. `update steam`) |
-| `... -r` | reboot when done, without asking |
+| `... -r` | reboot only if needed, without asking |
 | `... -p` | power off when done, without asking |
 | `... -n` | do nothing when done, without asking |
 | `update -h` | show the help |
@@ -118,34 +118,42 @@ else) to do nothing.
 
 | Flag | When the update is done |
 |---|---|
-| `-r` | reboots |
+| `-r` | reboots if the system update completed and a reboot is needed |
 | `-p` | powers off |
 | `-n` | does nothing |
 
 Use only one flag. It can go **before or after** the name: `update steam -r` and
 `update -r steam` are the same.
 
-> `-r` and `-p` reboot / power off even if some update step failed. If you want to read the
-> summary first, leave the flag out.
+With `-r`, Flatpak-only updates and failed system package upgrades skip the automatic reboot.
+A Flatpak failure after a successful system package upgrade still allows a needed reboot.
+
+- **Arch** checks whether the package that supplied the running kernel changed during the update.
+- **Fedora** uses DNF's `needs-restarting` reboot hint. It needs `dnf5-plugins` with DNF 5 or
+  `dnf-plugins-core` with DNF 4. If the check fails, the script reports it and skips the reboot.
+- **Debian and Ubuntu** check the distro's reboot-required marker, kernel and CPU microcode
+  reports from `needrestart` if installed, and changes to the running or default kernel image.
+
+Fedora and Debian/Ubuntu can also pick up a reboot that was already pending before the update.
 
 ## Every combination
 
 | Command | Updates | Then |
 |---|---|---|
 | `update` | system packages + Flatpak apps | asks |
-| `update -r` | system packages + Flatpak apps | reboots |
+| `update -r` | system packages + Flatpak apps | reboots if needed |
 | `update -p` | system packages + Flatpak apps | powers off |
 | `update -n` | system packages + Flatpak apps | does nothing |
 | `update main` | system packages | asks |
-| `update main -r` | system packages | reboots |
+| `update main -r` | system packages | reboots if needed |
 | `update main -p` | system packages | powers off |
 | `update main -n` | system packages | does nothing |
 | `update flatpak` | Flatpak apps | asks |
-| `update flatpak -r` | Flatpak apps | reboots |
+| `update flatpak -r` | Flatpak apps | finishes |
 | `update flatpak -p` | Flatpak apps | powers off |
 | `update flatpak -n` | Flatpak apps | does nothing |
 | `update steam` | just Steam (system package, else Flatpak) | asks |
-| `update steam -r` | just Steam | reboots |
+| `update steam -r` | just Steam | reboots if the system package update requires it |
 | `update steam -p` | just Steam | powers off |
 | `update steam -n` | just Steam | does nothing |
 | `update -h` / `update --help` | nothing (shows help) | — |
